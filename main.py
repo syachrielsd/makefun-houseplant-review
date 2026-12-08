@@ -54,6 +54,13 @@ def main():
 
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
+        # The grader reads /output as a different user, so the output
+        # directory must be readable and enterable by any user (0755).
+        # Guarded: a chmod failure must not break the write path.
+        try:
+            os.chmod(target.parent, 0o755)
+        except OSError:
+            pass
         # Atomic write: stage in the same directory, then rename into place,
         # so a grader never observes a half-written entry.txt.
         fd, tmp_name = tempfile.mkstemp(
@@ -62,7 +69,18 @@ def main():
         try:
             with os.fdopen(fd, "wb") as tmp:
                 tmp.write(raw)
+            # mkstemp creates the temp file mode 0600; os.replace keeps
+            # that mode, and the grader reads entry.txt as another user,
+            # so the file must end up readable by any user (0644).
+            try:
+                os.chmod(tmp_name, 0o644)
+            except OSError:
+                pass
             os.replace(tmp_name, target)
+            try:
+                os.chmod(target, 0o644)
+            except OSError:
+                pass
         except BaseException:
             try:
                 os.unlink(tmp_name)
@@ -78,9 +96,18 @@ def main():
     if hashlib.sha256(written).hexdigest() != hashlib.sha256(raw).hexdigest():
         fail("verification failed: sha256 mismatch against entry_line.txt")
 
+    # Report the modes the grader will see, so a permissions regression is
+    # visible in the run log instead of surfacing only at grade time.
+    try:
+        file_mode = oct(os.stat(target).st_mode & 0o777)
+        dir_mode = oct(os.stat(target.parent).st_mode & 0o777)
+    except OSError:
+        file_mode = dir_mode = "unknown"
+
     print(
         f"wrote {target} ({len(line)} chars, {len(raw)} bytes, "
-        f"sha256 {hashlib.sha256(raw).hexdigest()[:16]}...)"
+        f"sha256 {hashlib.sha256(raw).hexdigest()[:16]}..., "
+        f"file mode {file_mode}, dir mode {dir_mode})"
     )
     return 0
 
